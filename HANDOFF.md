@@ -95,7 +95,8 @@ Title (Year) | Movie|Series | Category[, Category] | Duration | SxxEyy | Episode
 - **Subtitles:** separate subtitle files come in with `--subs <folder>`, matched by `SxxEyy`.
 - **No duplicates:** episodes already in the app are skipped. Resume state is in `<ready>/.telegram-upload.json`.
 - **Webhook race:** updates can arrive in parallel, so a subtitle reply may beat its video. `ingestSubtitle` then ingests the video from `reply_to_message` first.
-- **To do:** a similar `upload-movie` script (one file, `Title (Year) | Movie | …` caption). The owner asked for this to be noted.
+- **Movies:** `npm run upload-movie` (`scripts/upload-movie.mjs`) does the same for one film. It takes a folder (the largest non-sample video in it) or a file, uses the caption `Title (Year) | Movie | Category | 1h 39m`, and finds duplicates with `/api/media?scope=movie&query=…`. `prepare-videos.sh` accepts a single file for this.
+- **Shared code:** sign-in, posting, subtitle picking, state, sync and clean-up live in `scripts/lib/upload-common.mjs`.
 
 ### Preparing files: `npm run prepare-videos -- <folder>`
 
@@ -146,6 +147,11 @@ Title (Year) | Movie|Series | Category[, Category] | Duration | SxxEyy | Episode
   - Supports byte ranges, so seeking works.
   - Handles `FILE_REFERENCE_*` errors (refetches the message) and FileMigrate.
   - Sets the `X-Stream-Source: mtproto` and `X-Stream-Bot: <n>` response headers.
+  - **Split videos (over 2 GB):**
+    - The upload scripts cut the MP4 into byte-exact 1900 MB parts (`*.part1ofN.mp4`), all multiples of 512 KB except the last.
+    - Part 1 is the video post, and parts 2…N are replies to it, attached by `ingestPart` to the doc's `parts` array. `partCount` comes from the file name.
+    - `streamVideoFromTelegram` takes the list of message refs and maps byte ranges across them with `partLayout` (`chunked-range.ts`).
+    - Docs missing a part are hidden by `toRecord`. Prune removes the title if any part's post is deleted.
 - **Bot pool (`mtproto.client.ts`):**
   - The pool is the main bot plus `TELEGRAM_STREAM_BOT_TOKENS` (comma-separated helper bots, each a channel admin). There are currently **4 bots** in total.
   - Each viewer is assigned to the least-busy bot (`bot-picker.ts`).

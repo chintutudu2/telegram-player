@@ -13,8 +13,6 @@ interface MediaPlayerProps {
   media: MediaDetails;
   /** Details still loading (stream URL may not be known yet). */
   isLoading?: boolean;
-  /** Passed to the `<video>`; e.g. `"nofullscreen"` when the page handles fullscreen. */
-  controlsList?: string;
   className?: string;
 }
 
@@ -59,7 +57,7 @@ function PlayerMessage({ loading, text, children }: { loading?: boolean; text: s
  * buffering/error states and optional WebVTT subtitle tracks. Falls back to the official trailer when there is
  * no playable stream.
  */
-export function MediaPlayer({ media, isLoading, controlsList, className }: MediaPlayerProps) {
+export function MediaPlayer({ media, isLoading, className }: MediaPlayerProps) {
   const [status, setStatus] = useState<Status>("loading");
   const [error, setError] = useState(GENERIC_ERROR);
   const [attempt, setAttempt] = useState(0);
@@ -92,7 +90,7 @@ export function MediaPlayer({ media, isLoading, controlsList, className }: Media
       if (video.error) void fail(video.error);
       else if (video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) setStatus("ready");
 
-      // Off until picked in the browser's CC / subtitles menu. Script-added,
+      // Off until picked in the player's Subtitles menu. Script-added,
       // never <track> children: see subtitles.ts (iPhone/iPad "Error 4").
       attachSubtitles(video, subtitles);
 
@@ -147,8 +145,7 @@ export function MediaPlayer({ media, isLoading, controlsList, className }: Media
             ref={syncWithElement}
             src={src}
             poster={media.backdropUrl ?? undefined}
-            controls
-            controlsList={controlsList}
+            // No browser controls: the watch page draws its own (PlayerControls).
             playsInline
             preload="metadata"
             onPlay={(e) => pauseIfHidden(e.currentTarget)}

@@ -5,6 +5,7 @@ import { telegramFileUrl } from "@/services/library/library.urls";
 import { type EnrichmentReport, enrichMissing, lookupTmdb } from "@/services/library/library.enrichment";
 import type { MediaDocument, TmdbEnrichment } from "@/services/library/media.schema";
 import {
+  attachPart,
   attachSubtitle,
   deleteMedia,
   detachSubtitles,
@@ -35,6 +36,8 @@ export interface IngestReport {
   skipped: { updateId: number; reason: string }[];
   /** Subtitle files attached to a video (posted as replies to it). */
   subtitles: { id: string; title: string; label: string }[];
+  /** Parts 2… of split videos attached to part 1 ("2/3"). */
+  parts: { id: string; title: string; part: string }[];
   /** TMDB backfill results (pull sync only). */
   enrichment?: EnrichmentReport;
   /** Pull sync only: true when a webhook is registered, so uploads arrive by push instead. */
@@ -62,6 +65,53 @@ function videoOf(message: TelegramMessage): (TelegramVideo | TelegramDocument) |
   if (message.video) return message.video;
   const doc = message.document;
   if (doc && (doc.mime_type?.startsWith("video/") || VIDEO_FILE_RE.test(doc.file_name ?? ""))) return doc;
+  return null;
+}
+
+/** "Movie.part2of3.mp4" → part 2 of 3: a piece of a video too big for one Telegram file. */
+const PART_RE = /\.part(\d{1,2})of(\d{1,2})\.[^.]+$/i;
+
+function partOf(file: { file_name?: string } | undefined): { index: number; count: number } | null {
+  const match = PART_RE.exec(file?.file_name ?? "");
+  if (!match) return null;
+  const index = Number(match[1]);
+  const count = Number(match[2]);
+  return index >= 1 && count >= 2 && index <= count ? { index, count } : null;
+}
+
+/**
+ * Attaches part 2… of a split video (a reply to part 1) to its entry;
+ * returns a skip reason on failure. Like subtitles, a part that arrives
+ * before its video gets the video ingested first, from the reply.
+ */
+async function ingestPart(
+  message: TelegramMessage,
+  file: TelegramVideo | TelegramDocument,
+  part: { index: number; count: number },
+  ctx: IngestContext,
+): Promise<string | null> {
+  const parent = message.reply_to_message;
+  const video = parent && videoOf(parent);
+  const parentPart = partOf(video ?? undefined);
+  if (!parent || !video || parentPart?.index !== 1 || parentPart.count !== part.count) {
+    return `part ${part.index} of ${part.count} must be a reply to part 1 of the same video`;
+  }
+
+  const entry = {
+    index: part.index,
+    fileId: file.file_id,
+    fileUniqueId: file.file_unique_id,
+    messageId: message.message_id,
+    size: file.file_size ?? 0,
+  };
+  let title = await attachPart(video.file_unique_id, entry);
+  if (!title) {
+    const reason = await ingestVideo(parent, video, ctx);
+    if (reason) return `part ${part.index}'s video post can't be added: ${reason}`;
+    title = await attachPart(video.file_unique_id, entry);
+  }
+  if (!title) return `part ${part.index}'s video isn't in the library (check part 1's caption)`;
+  ctx.report.parts.push({ id: video.file_unique_id, title, part: `${part.index}/${part.count}` });
   return null;
 }
 
@@ -159,6 +209,8 @@ async function ingestVideo(
     episode: parsed.episode,
     episodeTitle: parsed.episodeTitle,
     telegram: { chatId: message.chat.id, messageId: message.message_id },
+    // Part 1 of a split video: hidden until parts 2… arrive (as replies).
+    partCount: partOf(video)?.count ?? 1,
     ...(tmdb && { tmdb }),
   };
 
@@ -176,7 +228,7 @@ async function ingestVideo(
 
 /** Validates, parses and upserts a batch of updates. Idempotent per file. */
 export async function ingestUpdates(config: TelegramConfig, updates: TelegramUpdate[]): Promise<IngestReport> {
-  const report: IngestReport = { received: updates.length, saved: [], skipped: [], subtitles: [] };
+  const report: IngestReport = { received: updates.length, saved: [], skipped: [], subtitles: [], parts: [] };
   const ctx: IngestContext = { report, enrichments: new Map() };
   const skip = (updateId: number, reason: string) => report.skipped.push({ updateId, reason });
 
@@ -192,11 +244,14 @@ export async function ingestUpdates(config: TelegramConfig, updates: TelegramUpd
     }
     const subtitle = subtitleOf(message);
     const video = subtitle ? null : videoOf(message);
+    const part = partOf(video ?? undefined);
     const reason = subtitle
       ? await ingestSubtitle(message, subtitle, ctx)
-      : video
-        ? await ingestVideo(message, video, ctx)
-        : "no video attached";
+      : video && part && part.index > 1
+        ? await ingestPart(message, video, part, ctx)
+        : video
+          ? await ingestVideo(message, video, ctx)
+          : "no video attached";
     if (reason) skip(update.update_id, reason);
   }
 
@@ -213,7 +268,7 @@ const MAX_PAGES = 5;
  * Note: Telegram rejects `getUpdates` (409) while a webhook is registered.
  */
 export async function pullUpdates(config: TelegramConfig): Promise<IngestReport> {
-  const total: IngestReport = { received: 0, saved: [], skipped: [], subtitles: [] };
+  const total: IngestReport = { received: 0, saved: [], skipped: [], subtitles: [], parts: [] };
   let offset = await getUpdateOffset();
 
   for (let page = 0; page < MAX_PAGES; page++) {
@@ -235,6 +290,7 @@ export async function pullUpdates(config: TelegramConfig): Promise<IngestReport>
     total.saved.push(...report.saved);
     total.skipped.push(...report.skipped);
     total.subtitles.push(...report.subtitles);
+    total.parts.push(...report.parts);
 
     offset = Math.max(...updates.map((u) => u.update_id)) + 1;
     await setUpdateOffset(offset);
@@ -263,7 +319,7 @@ async function pruneDeletedPosts(): Promise<PruneReport> {
     for (const [chatId, items] of Map.groupBy(entries, (entry) => entry.chatId)) {
       // Subtitle replies live in the same channel as their video.
       const messageIds = [
-        ...new Set(items.flatMap((item) => [item.messageId, ...item.subtitles.map((s) => s.messageId)])),
+        ...new Set(items.flatMap((item) => [item.messageId, ...item.partMessageIds, ...item.subtitles.map((s) => s.messageId)])),
       ];
       const deleted = new Set(await findDeletedMessages(chatId, messageIds));
       // Every post "missing" almost always means lost access, not deletion.
@@ -272,7 +328,8 @@ async function pruneDeletedPosts(): Promise<PruneReport> {
         continue;
       }
       for (const item of items) {
-        if (deleted.has(item.messageId)) gone.push(item);
+        // A split video is unplayable without every part.
+        if (deleted.has(item.messageId) || item.partMessageIds.some((id) => deleted.has(id))) gone.push(item);
         else {
           const subtitleIds = item.subtitles.map((s) => s.messageId).filter((id) => deleted.has(id));
           if (subtitleIds.length) goneSubtitles.push({ entry: item, messageIds: subtitleIds });

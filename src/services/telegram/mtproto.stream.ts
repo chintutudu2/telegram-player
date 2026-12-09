@@ -4,7 +4,7 @@ import bigInt from "big-integer";
 import { Api, errors, type TelegramClient } from "telegram";
 import { parseRange } from "@/utils/range";
 import { jsonError } from "@/utils/route";
-import { createChunkedStream } from "./chunked-range";
+import { createChunkedStream, partLayout } from "./chunked-range";
 import { getBotPool, markUnusable, pickBot, type StreamBot } from "./mtproto.client";
 
 /**
@@ -186,8 +186,15 @@ async function fetchChunk(lease: Lease, ref: VideoMessageRef, offset: number): P
   });
 }
 
+/**
+ * Streams a video, given the message(s) it lives in. A video too big for one
+ * Telegram file is split into byte-exact parts (one message each, in order);
+ * they are served as one continuous file, so seeking works across parts.
+ * Every part but the last must be a whole number of chunks, so no chunk
+ * request ever spans two parts (the upload script cuts them that way).
+ */
 export async function streamVideoFromTelegram(
-  ref: VideoMessageRef,
+  refs: VideoMessageRef[],
   request: Request,
   knownMimeType: string | null,
 ): Promise<Response> {
@@ -195,29 +202,46 @@ export async function streamVideoFromTelegram(
   if (!first) return jsonError(503, "No Telegram bot is available for streaming. Check the server logs.");
   const lease = new Lease(first);
 
-  let file: VideoFile;
+  let parts: VideoFile[];
   try {
-    const resolved = await withFailover(lease, (client, bot) => resolveVideo(bot, client, ref));
-    if (!resolved) throw new VideoGoneError();
-    file = resolved;
+    parts = await withFailover(lease, async (client, bot) => {
+      const resolved: VideoFile[] = [];
+      for (const ref of refs) {
+        const file = await resolveVideo(bot, client, ref);
+        if (!file) throw new VideoGoneError();
+        resolved.push(file);
+      }
+      return resolved;
+    });
   } catch (error) {
     lease.release();
-    if (error instanceof VideoGoneError) return jsonError(404, "This video was removed from Telegram.");
+    if (error instanceof VideoGoneError) return jsonError(404, "This video (or one of its parts) was removed from Telegram.");
     throw error;
   }
+  if (parts.slice(0, -1).some((part) => part.size % CHUNK_SIZE !== 0)) {
+    lease.release();
+    return jsonError(500, "This video's parts can't be joined: each part but the last must be a multiple of 512 KB.");
+  }
 
-  const range = parseRange(request.headers.get("range"), file.size);
+  const layout = partLayout(parts.map((part) => part.size));
+  const size = layout.size;
+
+  const range = parseRange(request.headers.get("range"), size);
   if (range === "unsatisfiable") {
     lease.release();
-    return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${file.size}` } });
+    return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}` } });
   }
-  const { start, end } = range ?? { start: 0, end: file.size - 1 };
+  const { start, end } = range ?? { start: 0, end: size - 1 };
 
   const body = createChunkedStream({
     start,
     end,
     chunkSize: CHUNK_SIZE,
-    fetchChunk: (offset) => fetchChunk(lease, ref, offset),
+    // Parts are whole chunks, so a short read can only be the true end of the file.
+    fetchChunk: (offset) => {
+      const at = layout.locate(offset);
+      return fetchChunk(lease, refs[at.index], at.offset);
+    },
     readAheadChunks: Math.max(1, Math.round((READ_AHEAD_MB * 1024 * 1024) / CHUNK_SIZE)),
     concurrency: CONCURRENCY,
     onFinish: () => lease.release(),
@@ -226,15 +250,16 @@ export async function streamVideoFromTelegram(
   return new Response(body, {
     status: range ? 206 : 200,
     headers: {
-      "Content-Type": knownMimeType || file.mimeType || "video/mp4",
+      "Content-Type": knownMimeType || parts[0].mimeType || "video/mp4",
       "Content-Length": String(end - start + 1),
-      ...(range && { "Content-Range": `bytes ${start}-${end}/${file.size}` }),
+      ...(range && { "Content-Range": `bytes ${start}-${end}/${size}` }),
       "Accept-Ranges": "bytes",
       "Content-Disposition": "inline",
       "Cache-Control": "private, max-age=3600",
       "X-Content-Type-Options": "nosniff",
       "X-Stream-Source": "mtproto",
       "X-Stream-Bot": String(lease.bot.number),
+      ...(refs.length > 1 && { "X-Stream-Parts": String(refs.length) }),
     },
   });
 }

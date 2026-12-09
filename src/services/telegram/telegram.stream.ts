@@ -45,7 +45,11 @@ async function getStreamAsset(fileId: string) {
   return {
     kind: match.kind,
     mimeType: match.kind === "video" ? match.record.mimeType : null,
-    message: chatId && messageId ? { chatId, messageId } : null,
+    // Every message the video lives in: one, or one per part of a split video.
+    messages:
+      chatId && messageId
+        ? [{ chatId, messageId }, ...match.record.parts.map((part) => ({ chatId, messageId: part.messageId }))]
+        : null,
   };
 }
 
@@ -172,8 +176,11 @@ export async function streamTelegramFile(config: TelegramConfig, fileId: string,
   const asset = await getStreamAsset(fileId);
   if (!asset) return jsonError(404, "Unknown media file.");
 
-  if (asset.kind === "video" && asset.message && isMtprotoConfigured()) {
-    return streamVideoFromTelegram(asset.message, request, asset.mimeType);
+  if (asset.kind === "video" && asset.messages && isMtprotoConfigured()) {
+    return streamVideoFromTelegram(asset.messages, request, asset.mimeType);
+  }
+  if (asset.kind === "video" && (asset.messages?.length ?? 1) > 1) {
+    return jsonError(501, "This video is split into parts, which needs TELEGRAM_API_ID and TELEGRAM_API_HASH to stream.");
   }
   return streamViaBotApi(config, fileId, request, asset.mimeType);
 }

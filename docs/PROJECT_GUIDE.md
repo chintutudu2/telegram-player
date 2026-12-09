@@ -187,6 +187,7 @@ flowchart LR
    - `bot-picker.ts` gives each viewer the least-busy bot.
    - If Telegram rate-limits a bot (FLOOD), its viewers move to another bot.
    - Expired file references are refreshed by re-fetching the channel message.
+   - A video split into parts (over 2 GB, see [§6.7](#67-limits-and-rules)) is served as one file. Byte ranges map onto the parts, which works because every part but the last is a whole number of 512 KB chunks.
 5. Without MTProto, it falls back to the Bot API, which caps files at 20 MB (413 above that).
 6. Caddy passes the bytes through with compression off and flushing on every write.
 
@@ -272,6 +273,7 @@ flowchart LR
 | `mimeType`, `fileSize` | | |
 | `telegram` | `{ chatId, messageId }` | Where the post lives. MTProto streaming and deletion detection use it. |
 | `subtitles` | array | `{ fileId, fileUniqueId, label, lang, messageId }` per subtitle file posted as a reply to the video ([§6.5](#65-subtitles)). Video ingestion never writes it, so caption edits keep it. |
+| `partCount`, `parts` | number, array | For videos over 2 GB, split into parts ([§6.7](#67-limits-and-rules)). `partCount` comes from the file name `….part1ofN.mp4`. `parts` holds `{ index, fileId, fileUniqueId, messageId, size }` for parts 2…N, which are replies to part 1. The title is hidden until every part is present. |
 | `tmdb` | object | `{ lookup, found, tmdbId, overview, posterUrl, backdropUrl, rating, voteCount, genres, releaseYear }` |
 | `overview`, `posterUrl`, `backdropUrl`, `rating`, `genres` | optional | Values set by hand **override** TMDB |
 | `createdAt`, `updatedAt` | timestamp | `createdAt` is the original post time and sets the "trending" order |
@@ -515,17 +517,20 @@ This runs on the owner's laptop only, one season folder at a time. It does every
 npm run upload-series -- login        # once: sign in to your own Telegram account (phone + code)
 
 # 1. Preview. Nothing is posted.
-npm run upload-series -- ~/Downloads/"American Dad"/"Season 1" \
-  --title "American Dad! (2005)" --category "Animation, Comedy" --dry-run
+npm run upload-series -- ~/Downloads/"American Dad! (2005)"/"Season 1" --dry-run
 
 # 2. Post. Same command without --dry-run.
-npm run upload-series -- ~/Downloads/"American Dad"/"Season 1" \
-  --title "American Dad! (2005)" --category "Animation, Comedy"
+npm run upload-series -- ~/Downloads/"American Dad! (2005)"/"Season 1"
 
 # Subtitles came as separate files? Add --subs with their folder:
-npm run upload-series -- ~/Downloads/"American Dad"/"Season 1" \
-  --title "American Dad! (2005)" --category "Animation, Comedy" --subs ~/Downloads/"American Dad"/"Season 1"/Subs
+npm run upload-series -- ~/Downloads/"American Dad! (2005)"/"Season 1" --subs ~/Downloads/"American Dad! (2005)"/"Season 1"/Subs
 ```
+
+- **Title and genres come from TMDB.**
+  - The show's name is read from the season folder (`American Dad! (2005) Season 1`, `Brickleberry.S01.1080p.WEB`). Failing that, it comes from the folder above it (`American Dad! (2005)/Season 1`, but not generic folders like `Downloads`), or from the episode file names (`American.Dad.S01E01…`).
+  - The best match supplies the exact title, year and up to 3 genres. Combined TV genres are split, so "Sci-Fi & Fantasy" becomes "Sci-Fi, Fantasy".
+  - Before posting, the script asks you to confirm them. `--yes` skips the question.
+  - `--title "Name (Year)"` and/or `--category "A, B"` set them yourself. The title must be identical for every season, because that's how episodes group. TMDB gives the same title every time.
 
 - **Caption:** `American Dad! (2005) | Series | Animation, Comedy | 22m | S01E01 | Pilot`.
   - Season and episode come from the file name (`S01E01`, `s1e1` or `1x01`).
@@ -552,7 +557,26 @@ npm run upload-series -- ~/Downloads/"American Dad"/"Season 1" \
   - Keep it private.
   - `npm run upload-series -- logout` revokes it.
   - It also appears under Telegram → Settings → Devices.
-- **Movies:** not covered yet. A similar `upload-movie` script is planned. Until then, upload movies by hand (§6.2).
+- **Movies:** use `npm run upload-movie` (below).
+
+**Movies: `npm run upload-movie`.** It works the same way for one film and uses the same sign-in:
+
+```bash
+npm run upload-movie -- ~/Downloads/"Vacation (2015)" --dry-run      # then again without --dry-run
+# separate subtitle files: add  --subs ~/Downloads/"Vacation (2015)"/Subs
+```
+
+- **The path** can be the movie's folder (the largest video in it is used, and `sample`/`trailer` files are ignored) or the video file itself.
+- **Title and genres come from TMDB.**
+  - The name and year are read from the folder or file name. Scene names like `Inception.2010.1080p.BluRay.x264` work.
+  - The best match supplies the exact title, year and up to 3 genres, converted to the app's categories (for example "Science Fiction" becomes "Sci-Fi").
+  - Before posting, the script asks you to confirm them, because TMDB can pick a remake or another film with the same name.
+  - `--title "Name (Year)"` and/or `--category "A, B"` set them yourself.
+  - `--yes` skips the question.
+- **Caption:** `Vacation (2015) | Movie | Comedy, Adventure | 1h 39m`. The duration comes from the file.
+- **Subtitles:** one reply per language, picked exactly as for series. With `--subs`, every `.srt`/`.vtt` in that folder is a candidate.
+- **Already in the app:** if a movie with that title and year is already there, nothing is posted.
+- **At the end:** it syncs, checks the movie and its subtitles are in the app, and deletes the `ready` folder.
 
 ### 6.1 Prepare the files (recommended)
 
@@ -656,7 +680,13 @@ Subtitle files are served by `/api/subtitles/<fileId>`, which needs a signed-in,
 
 ### 6.7 Limits and rules
 
-- **Size:** up to **2 GB** per file, or **4 GB** with Telegram Premium.
+- **Size:** Telegram takes up to **2 GB** per file, or **4 GB** with Telegram Premium. `upload-series` and `upload-movie` handle bigger videos automatically:
+  - They cut the MP4 into byte-exact 1900 MB parts, named `<name>.part1of2.mp4` and so on.
+  - Part 1 is posted with the caption, and parts 2 onwards are posted as replies to it.
+  - The app streams the parts back as one file, so playback and seeking are seamless and quality is unchanged.
+  - The title stays hidden until every part has arrived.
+  - Deleting any part's post removes the title on the next sync.
+  - Split videos need MTProto streaming (`TELEGRAM_API_ID`/`HASH`).
 - **Upload through the channel only.** Streaming uses the channel post, which all 4 bots can read. Videos sent straight to the bot can only be streamed by the main bot, which limits them to about 3 viewers.
 - **Safety valves on pruning:** the prune step skips a channel if every post in it looks missing, and refuses to remove more than half the library at once. This protects the catalog if a bot loses admin rights.
 
@@ -679,6 +709,7 @@ Subtitle files are served by `/api/subtitles/<fileId>`, which needs a signed-in,
 | `npm run telegram -- delete-webhook` | Switch back to pull mode (`npm run sync`) |
 | `npm run prepare-videos -- <folder>` | Make videos browser-ready (ffmpeg) |
 | `npm run upload-series -- <season folder> --title "Name (Year)" --category "…" [--subs <folder>]` | Laptop only. Prepare, caption and post a season episode by episode with subtitle replies, then sync and check the catalog. `--dry-run` previews; `login`/`logout` once ([§6.0](#60-the-easy-way-for-series-npm-run-upload-series)) |
+| `npm run upload-movie -- <movie folder or file> --title "Name (Year)" --category "…" [--subs <folder>]` | Laptop only. Same for one movie: prepare, caption, post with subtitle replies, sync and check ([§6.0](#60-the-easy-way-for-series-npm-run-upload-series)) |
 
 ### 7.2 Telegram helper (`scripts/telegram-server.mjs`)
 

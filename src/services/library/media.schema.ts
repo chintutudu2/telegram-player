@@ -47,6 +47,20 @@ export interface SubtitleDocument {
   messageId: number;
 }
 
+/**
+ * A continuation of a video too big for one Telegram file (over 2 GB): the
+ * MP4 is cut into byte-exact parts, part 1 is the video post, and parts 2…n
+ * reply to it. Streaming joins them back into one file.
+ */
+export interface VideoPartDocument {
+  /** 2…partCount. */
+  index: number;
+  fileId: string;
+  fileUniqueId: string;
+  messageId: number;
+  size: number;
+}
+
 /** Shape written by ingestion (timestamps as epoch ms; converted on write). */
 export interface MediaDocument {
   title: string;
@@ -70,6 +84,8 @@ export interface MediaDocument {
   episode: number | null;
   episodeTitle: string | null;
   telegram: { chatId: number; messageId: number };
+  /** How many files the video was split into (1 = not split). Parts 2… are in `parts`. */
+  partCount: number;
   tmdb?: TmdbEnrichment;
 }
 
@@ -84,4 +100,6 @@ export interface MediaRecord extends Omit<MediaDocument, "tmdb"> {
   voteCount?: number;
   genres?: string[];
   subtitles: SubtitleDocument[];
+  /** Parts 2…partCount, in order; complete (records missing a part are hidden). */
+  parts: VideoPartDocument[];
 }

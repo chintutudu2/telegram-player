@@ -8,6 +8,7 @@ import {
   type MediaDocument,
   type SubtitleDocument,
   SYSTEM_COLLECTION,
+  type VideoPartDocument,
   type TmdbEnrichment,
   tmdbLookupKey,
 } from "./media.schema";
@@ -27,6 +28,22 @@ export async function upsertMediaRecord(id: string, { createdAt, ...fields }: Me
 }
 
 const subtitlesOf = (value: unknown): SubtitleDocument[] => (Array.isArray(value) ? value : []);
+const partsOf = (value: unknown): VideoPartDocument[] => (Array.isArray(value) ? value : []);
+
+/**
+ * Adds part 2… of a split video to its entry, replacing an earlier file for
+ * the same part. Returns the video's title, or null if it isn't in the library.
+ */
+export async function attachPart(videoId: string, part: VideoPartDocument): Promise<string | null> {
+  const ref = media().doc(videoId);
+  return getAdminDb().runTransaction(async (tx) => {
+    const doc = await tx.get(ref);
+    if (!doc.exists) return null;
+    const others = partsOf(doc.get("parts")).filter((p) => p.index !== part.index);
+    tx.update(ref, { parts: [...others, part], updatedAt: Timestamp.now() });
+    return String(doc.get("title") ?? videoId);
+  });
+}
 
 /**
  * When a channel post's file is replaced (edit → replace file), Telegram
@@ -41,6 +58,9 @@ export async function removeReplacedMedia(chatId: number, messageId: number, kee
   const stale = snapshot.docs.filter((doc) => doc.id !== keepId);
   const carried = stale.flatMap((doc) => subtitlesOf(doc.get("subtitles")));
   if (carried.length) await media().doc(keepId).update({ subtitles: FieldValue.arrayUnion(...carried) });
+  // Parts 2… of a split video reply to this post too.
+  const carriedParts = stale.flatMap((doc) => partsOf(doc.get("parts")));
+  if (carriedParts.length) await media().doc(keepId).update({ parts: FieldValue.arrayUnion(...carriedParts) });
   await Promise.all(stale.map((doc) => doc.ref.delete()));
   return stale.length;
 }
@@ -78,13 +98,15 @@ export interface TelegramMediaRef {
   chatId: number;
   messageId: number;
   subtitles: { label: string; messageId: number }[];
+  /** Posts holding parts 2… of a split video. */
+  partMessageIds: number[];
 }
 
 /** Documents that came from a Telegram post (hand-entered ones are skipped). */
 export async function listTelegramMedia(): Promise<TelegramMediaRef[]> {
   const snapshot = await media().get();
   return snapshot.docs.flatMap((doc) => {
-    const { title, telegram, subtitles } = doc.data();
+    const { title, telegram, subtitles, parts } = doc.data();
     return telegram?.chatId && telegram?.messageId
       ? [
           {
@@ -93,6 +115,7 @@ export async function listTelegramMedia(): Promise<TelegramMediaRef[]> {
             chatId: telegram.chatId,
             messageId: telegram.messageId,
             subtitles: subtitlesOf(subtitles).map(({ label, messageId }) => ({ label, messageId })),
+            partMessageIds: partsOf(parts).map((part) => part.messageId),
           },
         ]
       : [];

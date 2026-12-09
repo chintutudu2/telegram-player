@@ -4,8 +4,8 @@ import type { SubtitleTrack } from "@/types/media";
  * Subtitles are added to the <video> from script (addTextTrack + VTTCue),
  * not as <track> children: on iPhone/iPad, Safari rejects some videos
  * outright ("Error 4", e.g. our HEVC episodes) as soon as a <track> element
- * is attached, while script-added tracks play fine. The tracks still appear
- * in the browser's own CC / subtitles menu.
+ * is attached, while script-added tracks play fine. The player's Subtitles
+ * menu lists them (and so does iPhone's fullscreen player).
  */
 
 export interface ParsedCue {
@@ -71,7 +71,7 @@ function toCue({ start, end, text, settings }: ParsedCue): VTTCue {
 const withSubtitles = new WeakSet<HTMLVideoElement>();
 
 /**
- * Adds each subtitle as a text track (off until picked in the CC menu) and
+ * Adds each subtitle as a text track (off until picked in the Subtitles menu) and
  * loads its cues. Safe to call again for the same element: refs re-attach
  * when a hidden page is shown again.
  */

@@ -1,14 +1,16 @@
 "use client";
 
-import { ArrowLeft, Layers, Maximize, SkipForward } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Button } from "@/components/ui/Button";
+import { type MouseEvent, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { MediaDetails, MediaEpisode } from "@/types/media";
 import { cn } from "@/utils/cn";
 import { enterFullscreen, exitFullscreen } from "@/utils/fullscreen";
 import { EpisodeDrawer, seasonOf } from "./EpisodeDrawer";
 import { MediaPlayer } from "./MediaPlayer";
+import { type OpenMenu, PLAYER_UI, PlayerControls } from "./PlayerControls";
+import { SubtitleOverlay } from "./SubtitleOverlay";
+import { useVideo } from "./useVideo";
 
 const IDLE_MS = 3000;
 
@@ -16,6 +18,8 @@ function subscribeFullscreen(onChange: () => void) {
   document.addEventListener("fullscreenchange", onChange);
   return () => document.removeEventListener("fullscreenchange", onChange);
 }
+
+const subscribeNever = () => () => {};
 
 /** Server render and hydration assume no fullscreen; the client corrects it. */
 function useFullscreen() {
@@ -29,10 +33,16 @@ function useFullscreen() {
     () => document.fullscreenEnabled,
     () => false,
   );
-  return { active, supported };
+  // iPhone has no page fullscreen, only the video's own (Apple's player).
+  const videoOnly = useSyncExternalStore(
+    subscribeNever,
+    () => "webkitEnterFullscreen" in HTMLVideoElement.prototype,
+    () => false,
+  );
+  return { active, supported, videoOnly };
 }
 
-/** True after `delay` ms without pointer or key activity; `wake` resets it. */
+/** True after `delay` ms without activity; `wake` resets it, `hide` ends it now. */
 function useIdle(delay: number) {
   const [idle, setIdle] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -43,16 +53,25 @@ function useIdle(delay: number) {
     timer.current = setTimeout(() => setIdle(true), delay);
   }, [delay]);
 
+  const hide = useCallback(() => {
+    clearTimeout(timer.current);
+    setIdle(true);
+  }, []);
+
   useEffect(() => {
     timer.current = setTimeout(() => setIdle(true), delay);
     return () => clearTimeout(timer.current);
   }, [delay]);
 
-  return { idle, wake };
+  return { idle, wake, hide };
 }
 
 const episodeLabel = (e: MediaEpisode) =>
   [`S${seasonOf(e)}`, e.episode && `E${e.episode}`].filter(Boolean).join(":");
+
+/** Keys typed into these mean something else. */
+const isTypingTarget = (target: EventTarget | null) =>
+  target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
 
 interface WatchPlayerProps {
   media: MediaDetails;
@@ -63,22 +82,25 @@ interface WatchPlayerProps {
 }
 
 /**
- * Full-screen player, Netflix-style: the video fills the frame, with a
- * fading top bar (back, title, next episode, episodes, fullscreen) and a
- * right-hand episode drawer for series.
+ * Full-screen player: the video fills the frame, with Back at the top and a
+ * control bar at the bottom (see PlayerControls), plus a right-hand episode
+ * drawer for series. The browser's own video controls are off.
  *
  * Episodes switch on the client and the URL is updated in place, so there is
  * no server round trip and Back still leaves the player.
  */
 export function WatchPlayer({ media, initialEpisodeId, backHref }: WatchPlayerProps) {
   const router = useRouter();
+  const rootRef = useRef<HTMLDivElement>(null);
   const episodes = media.episodeList ?? [];
   const [currentId, setCurrentId] = useState(
     () => (episodes.find((e) => e.id === initialEpisodeId) ?? episodes[0])?.id,
   );
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const { idle, wake } = useIdle(IDLE_MS);
+  const [menu, setMenu] = useState<OpenMenu>(null);
+  const { idle, wake, hide } = useIdle(IDLE_MS);
   const fullscreen = useFullscreen();
+  const video = useVideo(rootRef);
 
   const index = episodes.findIndex((e) => e.id === currentId);
   const current = index >= 0 ? episodes[index] : undefined;
@@ -108,26 +130,39 @@ export function WatchPlayer({ media, initialEpisodeId, backHref }: WatchPlayerPr
     else router.push(backHref);
   }, [router, backHref]);
 
-  const drawerOpenRef = useRef(drawerOpen);
+  // Our exit-fullscreen button stays in the player; Esc or the browser's own
+  // UI leaving fullscreen leaves it (see below).
+  const stayRef = useRef(false);
+  const toggleFullscreen = () => {
+    if (fullscreen.supported) {
+      if (document.fullscreenElement) {
+        stayRef.current = true;
+        exitFullscreen();
+      } else enterFullscreen();
+    } else video.actions.enterVideoFullscreen();
+  };
+
+  const overlayOpenRef = useRef(false);
   useEffect(() => {
-    drawerOpenRef.current = drawerOpen;
-  }, [drawerOpen]);
+    overlayOpenRef.current = drawerOpen || menu !== null;
+  }, [drawerOpen, menu]);
 
   // Netflix-style exits: leaving fullscreen (Esc, the browser's own UI) leaves
   // the player, and so does Esc when not fullscreen (unless it closes the
-  // drawer). Effects re-run when a hidden page is shown again, which resets
-  // the state from the last visit.
+  // drawer or a menu). Effects re-run when a hidden page is shown again,
+  // which resets the state from the last visit.
   useEffect(() => {
     leavingRef.current = false;
     let wasFullscreen = document.fullscreenElement !== null;
     const onFullscreenChange = () => {
       const isFullscreen = document.fullscreenElement !== null;
-      if (wasFullscreen && !isFullscreen) goBack();
+      if (wasFullscreen && !isFullscreen && !stayRef.current) goBack();
+      stayRef.current = false;
       wasFullscreen = isFullscreen;
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || document.fullscreenElement) return;
-      if (!drawerOpenRef.current) goBack();
+      if (!overlayOpenRef.current) goBack();
     };
     document.addEventListener("fullscreenchange", onFullscreenChange);
     document.addEventListener("keydown", onKeyDown);
@@ -137,85 +172,136 @@ export function WatchPlayer({ media, initialEpisodeId, backHref }: WatchPlayerPr
     };
   }, [goBack]);
 
-  // Pointer moves inside the YouTube iframe never reach this page, so the
-  // bar would hide for good over a trailer: only auto-hide over our <video>.
-  const showChrome = drawerOpen || !idle || !playable.streamUrl;
+  // Keyboard shortcuts: Space/K play-pause, ←/→ 10 s, F fullscreen, M mute.
+  const shortcutsRef = useRef<(event: KeyboardEvent) => void>(() => {});
+  useEffect(() => {
+    shortcutsRef.current = (event) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isTypingTarget(event.target)) return;
+      if (!video.state.present || overlayOpenRef.current) return;
+      const onButton = event.target instanceof HTMLButtonElement; // Space/Enter press it instead
+      const run: Record<string, () => void> = {
+        ...(!onButton && { " ": video.actions.togglePlay }),
+        k: video.actions.togglePlay,
+        ArrowLeft: () => video.actions.skip(-10),
+        ArrowRight: () => video.actions.skip(10),
+        f: toggleFullscreen,
+        m: video.actions.toggleMute,
+      };
+      const action = run[event.key.length === 1 ? event.key.toLowerCase() : event.key];
+      if (!action) return;
+      event.preventDefault();
+      action();
+      wake();
+    };
+  });
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => shortcutsRef.current(event);
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // Controls stay up while paused or loading, and over a trailer or the error
+  // screen (no <video>); they only auto-hide during playback.
+  const showChrome = drawerOpen || menu !== null || !idle || !video.state.present || video.state.paused;
+
+  // Mouse: moving shows the controls, clicking the picture plays/pauses.
+  // Touch: tapping the picture shows/hides the controls.
+  const pointerTypeRef = useRef("mouse");
+  const ignoreClickRef = useRef(false);
+  const onPointerDown = (event: { pointerType: string; target: EventTarget }) => {
+    pointerTypeRef.current = event.pointerType;
+    // A tap that closes the drawer or a menu shouldn't also toggle anything.
+    ignoreClickRef.current = overlayOpenRef.current;
+    const onControls = event.target instanceof Element && event.target.closest("[data-player-ui]");
+    if (event.pointerType !== "touch" || onControls) wake();
+  };
+  const onClick = (event: MouseEvent) => {
+    const onUi = event.target instanceof Element && event.target.closest("[data-player-ui], button, a, input, aside");
+    if (onUi || ignoreClickRef.current || !video.state.present) return;
+    if (pointerTypeRef.current === "touch") {
+      if (showChrome && !video.state.paused) hide();
+      else wake();
+    } else {
+      video.actions.togglePlay();
+      wake();
+    }
+  };
 
   return (
     <div
-      onPointerMove={wake}
-      onPointerDown={wake}
-      onKeyDown={wake}
-      className={cn("relative size-full", !showChrome && "cursor-none")}
+      ref={rootRef}
+      onPointerMove={(event) => event.pointerType !== "touch" && wake()}
+      onPointerDown={onPointerDown}
+      onClick={onClick}
+      className={cn("relative size-full select-none", !showChrome && "cursor-none")}
     >
-      <MediaPlayer
-        key={`player:${current?.id ?? media.id}`}
-        media={playable}
-        controlsList={fullscreen.supported ? "nofullscreen" : undefined}
-      />
+      <MediaPlayer key={`player:${current?.id ?? media.id}`} media={playable} />
+
+      {video.state.present && (
+        <SubtitleOverlay
+          cues={video.cues}
+          controlsVisible={showChrome}
+          videoWidth={video.state.videoWidth}
+          videoHeight={video.state.videoHeight}
+        />
+      )}
 
       <div
+        {...PLAYER_UI}
         className={cn(
-          "absolute inset-x-0 top-0 z-10 flex items-start gap-3 bg-linear-to-b from-black/85 via-black/40 to-transparent p-4 pb-16 transition-opacity duration-300 sm:gap-4 sm:p-6 sm:pb-20",
+          "absolute inset-x-0 top-0 z-10 flex items-center gap-3 bg-linear-to-b from-black/80 to-transparent p-3 pb-12 transition-opacity duration-300 sm:p-6 sm:pb-16",
           showChrome ? "opacity-100" : "pointer-events-none opacity-0",
         )}
       >
-        <Button variant="glass" size="icon" aria-label="Back" onClick={goBack} className="bg-black/30">
-          <ArrowLeft className="size-5" />
-        </Button>
-
-        <div className="min-w-0 flex-1 pt-1">
-          <h1 className="truncate text-lg font-semibold text-white drop-shadow sm:text-2xl">{media.title}</h1>
+        <button
+          type="button"
+          aria-label="Back"
+          onClick={goBack}
+          className="grid size-11 shrink-0 cursor-pointer place-items-center rounded-full text-white transition-transform hover:scale-110 focus-visible:outline-2 focus-visible:outline-accent sm:size-12"
+        >
+          <ArrowLeft className="size-7 sm:size-8" />
+        </button>
+        {/* On wider screens the title sits in the bottom bar instead. */}
+        <div className={cn("min-w-0 flex-1", video.state.present && "sm:hidden")}>
+          <h1 className="truncate font-semibold text-white drop-shadow sm:text-2xl">{media.title}</h1>
           {current && (
-            <p className="truncate text-sm text-white/75 sm:text-base">
+            <p className="truncate text-sm text-white/80">
               <span className="font-medium text-accent">{episodeLabel(current)}</span> {current.title}
             </p>
           )}
         </div>
-
-        <div className="flex shrink-0 items-center gap-2">
-          {next && (
-            <Button
-              variant="glass"
-              onClick={() => selectEpisode(next)}
-              aria-label={`Next episode: ${episodeLabel(next)} ${next.title}`}
-              className="bg-black/30 max-sm:size-11 max-sm:justify-center max-sm:px-0"
-            >
-              <SkipForward className="size-5" aria-hidden />
-              <span className="max-sm:hidden">Next episode</span>
-            </Button>
-          )}
-          {current && (
-            <Button
-              variant="glass"
-              onClick={() => setDrawerOpen(true)}
-              aria-label="Episodes"
-              aria-expanded={drawerOpen}
-              className="bg-black/30 max-sm:size-11 max-sm:justify-center max-sm:px-0"
-            >
-              <Layers className="size-5" aria-hidden />
-              <span className="max-sm:hidden">Episodes</span>
-            </Button>
-          )}
-          {/* Leaving fullscreen leaves the player, so only offer entering it
-              (e.g. after opening a watch link directly). */}
-          {fullscreen.supported && !fullscreen.active && (
-            <Button variant="glass" size="icon" aria-label="Full screen" onClick={enterFullscreen} className="bg-black/30">
-              <Maximize className="size-5" />
-            </Button>
-          )}
-        </div>
       </div>
 
-      {current && (
-        <EpisodeDrawer
-          key={`episodes:${current.id}`}
-          open={drawerOpen}
-          onClose={closeDrawer}
-          episodes={episodes}
-          currentId={current.id}
-          onSelect={selectEpisode}
+      {video.state.present && (
+        <PlayerControls
+          video={video}
+          visible={showChrome}
+          title={media.title}
+          episodeLine={current && `${episodeLabel(current)}  ${current.title}`}
+          onNext={next && (() => selectEpisode(next))}
+          nextLabel={next && `Next episode: ${episodeLabel(next)} ${next.title}`}
+          onEpisodes={current && (() => setDrawerOpen(true))}
+          fullscreen={{
+            active: fullscreen.active,
+            available: fullscreen.supported || fullscreen.videoOnly,
+            toggle: toggleFullscreen,
+          }}
+          menu={menu}
+          onMenuChange={setMenu}
         />
+      )}
+
+      {current && (
+        <div {...PLAYER_UI} className="contents">
+          <EpisodeDrawer
+            key={`episodes:${current.id}`}
+            open={drawerOpen}
+            onClose={closeDrawer}
+            episodes={episodes}
+            currentId={current.id}
+            onSelect={selectEpisode}
+          />
+        </div>
       )}
     </div>
   );

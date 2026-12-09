@@ -6,7 +6,13 @@ import { normalizeCategory, splitCategories } from "@/config/categories";
 import { getCatalogDb, isFirebaseWebConfigured } from "@/services/firebase/firebase.web";
 import { parseDuration, slugify } from "@/services/telegram/caption.parser";
 import { CATALOG_TAG } from "./library.urls";
-import { type LibraryType, MEDIA_COLLECTION, type MediaRecord, type SubtitleDocument } from "./media.schema";
+import {
+  type LibraryType,
+  MEDIA_COLLECTION,
+  type MediaRecord,
+  type SubtitleDocument,
+  type VideoPartDocument,
+} from "./media.schema";
 
 /**
  * Read side of the Firestore `media` collection (Firebase Web SDK).
@@ -62,9 +68,30 @@ const subtitleList = (value: unknown): SubtitleDocument[] =>
  * beats TMDB; Telegram's auto-thumbnail (a random video frame) is never
  * used as a poster — cards render a typographic poster instead.
  */
+/**
+ * Parts 2…partCount of a split video, in order, or null while any is
+ * missing (the video stays hidden until every part has arrived).
+ */
+function completeParts(partCount: number, value: unknown): VideoPartDocument[] | null {
+  const parts = (Array.isArray(value) ? value : [])
+    .flatMap((p: DocumentData) =>
+      str(p?.fileId) && num(p?.index) && num(p?.messageId)
+        ? [{ index: p.index, fileId: str(p.fileId), fileUniqueId: str(p.fileUniqueId), messageId: p.messageId, size: num(p.size) ?? 0 }]
+        : [],
+    )
+    .sort((a, b) => a.index - b.index);
+  for (let index = 2; index <= partCount; index++) {
+    if (parts[index - 2]?.index !== index) return null;
+  }
+  return parts.slice(0, Math.max(partCount - 1, 0));
+}
+
 function toRecord(id: string, data: DocumentData): MediaRecord | null {
   const title = str(data.title);
   if (!title) return null;
+  const partCount = Math.max(num(data.partCount) ?? 1, 1);
+  const parts = completeParts(partCount, data.parts);
+  if (!parts) return null;
 
   const type = libraryType(data.type);
   const duration = str(data.duration);
@@ -106,6 +133,8 @@ function toRecord(id: string, data: DocumentData): MediaRecord | null {
     voteCount: num(data.voteCount) ?? num(tmdb.voteCount) ?? undefined,
     genres: [...new Set([...categories.slice(1), ...otherGenres])],
     subtitles: subtitleList(data.subtitles),
+    partCount,
+    parts,
   };
 }
 

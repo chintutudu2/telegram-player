@@ -8,6 +8,28 @@
  * flight, so playback never waits on a single round trip.
  */
 
+/**
+ * A file stored as consecutive parts (a video split to fit Telegram's file
+ * size limit): its total size, and which part holds a given byte.
+ */
+export function partLayout(sizes: number[]) {
+  const starts: number[] = [];
+  let size = 0;
+  for (const partSize of sizes) {
+    starts.push(size);
+    size += partSize;
+  }
+  return {
+    size,
+    /** Part index and the offset inside that part. */
+    locate(offset: number) {
+      let index = starts.length - 1;
+      while (index > 0 && starts[index] > offset) index--;
+      return { index, offset: offset - starts[index] };
+    },
+  };
+}
+
 export interface ChunkedStreamOptions {
   /** First and last byte to deliver (inclusive). */
   start: number;

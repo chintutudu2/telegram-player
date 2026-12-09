@@ -2,7 +2,8 @@
 # Makes video files browser-friendly before uploading them to Telegram,
 # without re-encoding the picture whenever possible (no quality loss).
 #
-#   bash scripts/prepare-videos.sh ~/Downloads/Brickleberry
+#   bash scripts/prepare-videos.sh ~/Downloads/Brickleberry          every video in a folder
+#   bash scripts/prepare-videos.sh ~/Downloads/Vacation/Vacation.mkv  just one file
 #
 # Writes fixed copies to <folder>/ready/ (originals are never touched):
 #   - HEVC video gets the "hvc1" tag Safari/iPhone need (H.264 is left as is)
@@ -17,18 +18,25 @@
 
 set -eo pipefail
 
-dir="${1:-.}"
-out="$dir/ready"
+target="${1:-.}"
 command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null || {
   echo "ffmpeg is not installed. Run: brew install ffmpeg"
   exit 1
 }
-[ -d "$dir" ] || { echo "Folder not found: $dir"; exit 1; }
-mkdir -p "$out"
-
 shopt -s nullglob nocaseglob
-files=("$dir"/*.mp4 "$dir"/*.mkv "$dir"/*.mov "$dir"/*.m4v "$dir"/*.avi "$dir"/*.webm)
+if [ -f "$target" ]; then
+  dir=$(dirname "$target")
+  files=("$target")
+elif [ -d "$target" ]; then
+  dir="$target"
+  files=("$dir"/*.mp4 "$dir"/*.mkv "$dir"/*.mov "$dir"/*.m4v "$dir"/*.avi "$dir"/*.webm)
+else
+  echo "Not found: $target"
+  exit 1
+fi
 [ ${#files[@]} -gt 0 ] || { echo "No video files in $dir"; exit 1; }
+out="$dir/ready"
+mkdir -p "$out"
 
 probe() { ffprobe -v error -select_streams "$1" -show_entries stream=codec_name -of csv=p=0 "$2" | head -1; }
 

@@ -38,6 +38,7 @@ export function telegramIngestRoute(
         if (
           result.saved.length > 0 ||
           result.subtitles.length > 0 ||
+          result.parts.length > 0 ||
           result.enrichment?.enriched.length ||
           result.pruned?.removed.length ||
           result.pruned?.removedSubtitles.length
