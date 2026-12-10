@@ -23,6 +23,8 @@
 //                           too), matched to episodes by the SxxEyy / 1x01 in their name
 //                           or folder. Leave out when there are none.
 //   --sub-lang English      subtitle name when a file doesn't say its language (default English)
+//   --sub-langs en          subtitle languages to upload: codes or names, comma-separated
+//                           (e.g. en,hi), or "all". Default: English only.
 //   --dry-run               show every caption and subtitle; post nothing
 //   --no-sync               don't update/check the catalog at the end
 //   --app-url <url>         app to sync and check (default https://$DEPLOY_DOMAIN)
@@ -62,6 +64,7 @@ import { splitCategories } from "../src/config/categories.ts";
 import { formatDurationSeconds, parseCaption, slugify } from "../src/services/telegram/caption.parser.ts";
 import {
   appRequest,
+  checkParts,
   cleanUp,
   confirm,
   confirmInApp,
@@ -252,7 +255,7 @@ async function buildPlan(readyDir, options) {
       width,
       height,
       order: episode.season * 10_000 + episode.episode,
-      subtitles: pickSubtitles(separate.byEpisode.get(key) ?? [], extractedSubtitles(readyDir, name), options.subLang),
+      subtitles: pickSubtitles(separate.byEpisode.get(key) ?? [], extractedSubtitles(readyDir, name), options.subLang, options.subLangs),
     });
   }
   plan.sort((a, b) => a.order - b.order);
@@ -295,7 +298,7 @@ const fromTmdb = await resolveTitleAndCategory(options, showNames(sourceFolder),
 options.tmdbShowId = fromTmdb?.match?.id;
 requireTitleAndCategory(options, { title: "American Dad! (2005)", category: "Animation, Comedy" });
 
-const readyDir = prepare(folder);
+const readyDir = prepare(folder, options);
 const stateFile = stateFileIn(readyDir);
 const state = loadState(stateFile);
 const { plan, problems } = await buildPlan(readyDir, options);
@@ -336,12 +339,16 @@ if (options.sync) {
   const posted = plan.filter((item) => state[item.name]?.messageId);
   complete = await confirmInApp(async () => {
     const episodes = await appEpisodes(options);
-    return posted.flatMap((item) => {
+    const problems = [];
+    for (const item of posted) {
       const episode = episodes.get(item.key);
-      if (!episode) return [`${item.key}: not in the app`];
-      if ((episode.subtitles?.length ?? 0) < item.subtitles.length) return [`${item.key}: subtitles missing`];
-      return [];
-    });
+      if (!episode) problems.push(`${item.key}: not in the app`);
+      else {
+        if ((episode.subtitles?.length ?? 0) < item.subtitles.length) problems.push(`${item.key}: subtitles missing`);
+        problems.push(...(await checkParts(options.appUrl, item, episode.streamUrl, item.key)));
+      }
+    }
+    return problems;
   }, `all ${posted.length} episode(s) are in the app, with their subtitles`);
 }
 cleanUp(readyDir, folder, options, complete);

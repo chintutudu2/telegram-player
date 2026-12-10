@@ -272,18 +272,23 @@ export async function streamVideoFromTelegram(
  * delete anything on a failed check.
  */
 export async function findDeletedMessages(chatId: number, messageIds: number[]): Promise<number[]> {
-  const bot = pickBot(getBotPool());
-  if (!bot) throw new Error("No Telegram bot is available.");
-  const client = await bot.client;
+  const first = pickBot(getBotPool());
+  if (!first) throw new Error("No Telegram bot is available.");
+  const lease = new Lease(first);
 
-  const deleted: number[] = [];
-  for (let i = 0; i < messageIds.length; i += 100) {
-    const batch = messageIds.slice(i, i + 100);
-    const messages = await client.getMessages(chatId, { ids: batch });
-    batch.forEach((id, index) => {
-      const message = messages[index];
-      if (!(message instanceof Api.Message) || !message.media) deleted.push(id);
-    });
+  try {
+    const deleted: number[] = [];
+    for (let i = 0; i < messageIds.length; i += 100) {
+      const batch = messageIds.slice(i, i + 100);
+      // Rate limits (FLOOD_WAIT) move the check to another bot, or wait them out.
+      const messages = await withFailover(lease, (client) => client.getMessages(chatId, { ids: batch }));
+      batch.forEach((id, index) => {
+        const message = messages[index];
+        if (!(message instanceof Api.Message) || !message.media) deleted.push(id);
+      });
+    }
+    return deleted;
+  } finally {
+    lease.release();
   }
-  return deleted;
 }

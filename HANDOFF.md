@@ -152,6 +152,8 @@ Title (Year) | Movie|Series | Category[, Category] | Duration | SxxEyy | Episode
     - Part 1 is the video post, and parts 2…N are replies to it, attached by `ingestPart` to the doc's `parts` array. `partCount` comes from the file name.
     - `streamVideoFromTelegram` takes the list of message refs and maps byte ranges across them with `partLayout` (`chunked-range.ts`).
     - Docs missing a part are hidden by `toRecord`. Prune removes the title if any part's post is deleted.
+    - **Telegram rewrites some file names:** dotted scene names come back with underscores (`Resident_Evil_2026_…_part1of2.mp4`). So `PART_RE` accepts any separator, and a part 2 reply sets `partCount` itself even if part 1's name lost its marker.
+    - **The upload scripts verify the joined size:** the streamed `Content-Range` total must equal the local MP4. `prepare-videos.sh` drops chapters (`-map_chapters -1`), because MP4 stores them as a data track with a bogus length (players showed "23 hours").
 - **Bot pool (`mtproto.client.ts`):**
   - The pool is the main bot plus `TELEGRAM_STREAM_BOT_TOKENS` (comma-separated helper bots, each a channel admin). There are currently **4 bots** in total.
   - Each viewer is assigned to the least-busy bot (`bot-picker.ts`).

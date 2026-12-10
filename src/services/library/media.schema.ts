@@ -85,7 +85,7 @@ export interface MediaDocument {
   episodeTitle: string | null;
   telegram: { chatId: number; messageId: number };
   /** How many files the video was split into (1 = not split). Parts 2… are in `parts`. */
-  partCount: number;
+  partCount?: number;
   tmdb?: TmdbEnrichment;
 }
 

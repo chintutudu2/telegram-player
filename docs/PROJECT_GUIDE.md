@@ -538,7 +538,8 @@ npm run upload-series -- ~/Downloads/"American Dad! (2005)"/"Season 1" --subs ~/
   - The episode title comes from the file name (release tags like `1080p WEB-DL` are removed). If the file name has none, it comes from TMDB, and the preview marks it "from TMDB — check it", because download numbering sometimes differs from TMDB's.
   - Every caption is checked with the app's own parser before anything is posted.
 - **Subtitles:**
-  - The script picks one per language: the largest file.
+  - **English only** by default. `--sub-langs en,hi` adds languages, and `--sub-langs all` keeps every one. Other languages aren't even extracted, which matters for files with dozens of subtitle tracks.
+  - The script picks one per language: a regular track before SDH (the version with "[door creaks]" captions), then the largest file.
   - Separate files (`--subs`, sub-folders included) are matched to episodes by the `SxxEyy` in their file or folder name, and they win over subtitles extracted from the video.
   - Files under 1 KB (empty "forced" tracks) are skipped.
   - Episodes without subtitles are posted without.
@@ -591,10 +592,15 @@ The script writes browser-ready copies to `<folder>/ready/` and never touches th
 - **HEVC video** is kept as is, tagged `hvc1` so Safari and iPhone can play it.
 - **H.264** is kept as is.
 - **Other video codecs** are re-encoded with x264 at CRF 20 (near-lossless).
-- **AAC audio** is kept. AC-3, DTS and similar formats become AAC 192k.
+- **AAC audio** is kept. AC-3, E-AC-3 (DDP), DTS and similar formats become AAC: 192k for stereo, 384k for 5.1.
+- **An interrupted conversion** (Ctrl+C, laptop asleep) is redone on the next run. The MP4 is written under a hidden name and only renamed when complete, so a half-written file is never uploaded.
 - **The file index moves to the front** ("faststart"), so playback starts quickly.
 - **MKV, MOV and AVI become MP4.**
-- **Text subtitles inside the file** (SRT, ASS, mov_text…) are saved as `<name>.<lang>.vtt` next to the MP4, one per track. Picture-based subtitles (PGS/VobSub from Blu-ray or DVD rips) can't be converted and are skipped.
+- **Text subtitles inside the file** (SRT, ASS, mov_text…) are saved next to the MP4 in one pass over the file.
+  - Regular tracks are saved as `<name>.<lang>.vtt`, and SDH tracks as `<name>.<lang>-sdh.vtt`.
+  - Only the wanted languages are kept: English by default, set with `SUB_LANGS=en,hi` or `SUB_LANGS=all` when running the script on its own.
+  - "Forced" tracks are skipped.
+  - Picture-based subtitles (PGS/VobSub from Blu-ray or DVD rips) can't be converted and are skipped.
 - **Subtitle files beside the original** (`<name>.srt`, `<name>.en.srt`, `.vtt`) are copied into `ready/` too.
 - **Re-running** skips files that are already finished.
 

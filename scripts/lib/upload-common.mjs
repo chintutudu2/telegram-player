@@ -22,7 +22,12 @@ import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pipeline } from "node:stream/promises";
 import { Api, Logger, sessions, TelegramClient } from "telegram";
-import { lookupLanguage, parseSubtitleLanguage, SUBTITLE_FILE_RE } from "../../src/services/telegram/subtitle.parser.ts";
+import {
+  ISO_639_2,
+  lookupLanguage,
+  parseSubtitleLanguage,
+  SUBTITLE_FILE_RE,
+} from "../../src/services/telegram/subtitle.parser.ts";
 
 export { SUBTITLE_FILE_RE };
 
@@ -54,6 +59,7 @@ export function parseArgs(argv) {
     else if (arg === "--category") options.category = value().trim();
     else if (arg === "--subs") options.subs = expandHome(value());
     else if (arg === "--sub-lang") options.subLang = value().trim();
+    else if (arg === "--sub-langs") options.subLangs = parseLanguages(value());
     else if (arg === "--app-url") options.appUrl = value().trim().replace(/\/+$/, "");
     else if (arg === "--dry-run") options.dryRun = true;
     else if (arg === "--no-sync") options.sync = false;
@@ -63,8 +69,29 @@ export function parseArgs(argv) {
     else positional.push(arg);
   }
   options.appUrl ??= `https://${process.env.DEPLOY_DOMAIN?.trim() || "tplayer.ccodes.in"}`;
+  options.subLangs ??= parseLanguages("en");
   return { command: positional[0], options };
 }
+
+/**
+ * --sub-langs "en,hi" / "English, Hindi" / "all" → a Set of ISO 639-1 codes
+ * (null = every language).
+ */
+function parseLanguages(text) {
+  if (/^\s*all\s*$/i.test(text)) return null;
+  const codes = text.split(/[\s,]+/).filter(Boolean).map((token) => {
+    const language = lookupLanguage(token);
+    if (!language?.lang) fail(`Unknown subtitle language "${token}" in --sub-langs (use codes like en,hi or names like English).`);
+    return language.lang;
+  });
+  return new Set(codes);
+}
+
+/** The wanted languages as prepare-videos.sh's SUB_LANGS: both code styles ("en,eng"). */
+const subLangsForPrepare = (wanted) =>
+  wanted
+    ? [...wanted].flatMap((code) => [code, ...Object.keys(ISO_639_2).filter((three) => ISO_639_2[three] === code)]).join(",")
+    : "all";
 
 /** Title/category checks shared by both scripts. */
 export function requireTitleAndCategory(options, example) {
@@ -275,11 +302,11 @@ export function walk(dir, skip = []) {
  * Runs prepare-videos.sh on a folder or a single video file; returns the
  * ready/ folder. A path that already is a ready/ folder is used as is.
  */
-export function prepare(target) {
+export function prepare(target, options) {
   if (basename(target) === "ready" && statSync(target).isDirectory()) return target;
   const prepared = spawnSync("bash", [join(SCRIPTS_DIR, "prepare-videos.sh"), target], {
     stdio: "inherit",
-    env: { ...process.env, FROM_UPLOAD_SCRIPT: "1" },
+    env: { ...process.env, FROM_UPLOAD_SCRIPT: "1", SUB_LANGS: subLangsForPrepare(options.subLangs) },
   });
   if (prepared.status !== 0) fail("prepare-videos.sh failed (see above).");
   return join(statSync(target).isDirectory() ? target : dirname(target), "ready");
@@ -325,14 +352,20 @@ export function extractedSubtitles(readyDir, videoName) {
 }
 
 /**
- * One subtitle per language: the largest file, with separate files (--subs)
- * preferred over ones extracted from the video. Tiny "forced" tracks skipped.
+ * One subtitle per wanted language (`wanted`: Set of ISO 639-1 codes, null =
+ * all): separate files (--subs) before ones extracted from the video, regular
+ * before SDH, then the largest. Tiny files ("forced" tracks) are skipped.
  */
-export function pickSubtitles(separate, extracted, fallbackLabel) {
+export function pickSubtitles(separate, extracted, fallbackLabel, wanted = null) {
   const best = new Map();
+  const fallback = lookupLanguage(fallbackLabel);
   const consider = (path, language, rank) => {
     const size = statSync(path).size;
     if (size < MIN_SUBTITLE_BYTES) return;
+    const lang = language?.lang ?? fallback?.lang ?? null;
+    if (wanted && lang && !wanted.has(lang)) return;
+    // SDH ("[door creaks]" captions) only when there's no regular file. Not "hi": that's Hindi.
+    if (/(^|[\s._-])(sdh|cc)([\s._-]|$)/i.test(basename(path).replace(SUBTITLE_FILE_RE, ""))) rank -= 0.5;
     const label = language?.label ?? fallbackLabel;
     const key = language?.lang ?? label.toLowerCase();
     const current = best.get(key);
@@ -547,6 +580,30 @@ export async function appRequest(appUrl, path, init = {}) {
     throw Object.assign(new Error(body?.error?.message ?? `HTTP ${response.status}`), { status: response.status });
   }
   return body?.data;
+}
+
+/** How many bytes the app streams for a video (its Content-Range total), or null. */
+async function streamedSize(appUrl, streamUrl) {
+  const response = await fetch(new URL(streamUrl, appUrl), {
+    headers: { Authorization: `Bearer ${process.env.TELEGRAM_SYNC_SECRET?.trim()}`, Range: "bytes=0-0" },
+    signal: AbortSignal.timeout(60_000),
+  });
+  await response.body?.cancel();
+  const total = /\/(\d+)$/.exec(response.headers.get("content-range") ?? "")?.[1];
+  return total ? Number(total) : null;
+}
+
+/**
+ * Problems with a split video in the app: it should stream as one file the
+ * size of the local MP4. Fewer bytes means a part wasn't attached.
+ */
+export async function checkParts(appUrl, item, streamUrl, label) {
+  if (!item.parts || !streamUrl) return [];
+  const expected = statSync(item.path).size;
+  const actual = await streamedSize(appUrl, streamUrl);
+  return actual === expected
+    ? []
+    : [`${label}: only ${actual ? formatSize(actual) : "part"} of ${formatSize(expected)} plays — a part isn't attached`];
 }
 
 /** Runs the catalog sync (posters, deleted posts; pulls posts when no webhook is set). */

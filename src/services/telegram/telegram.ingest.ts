@@ -68,8 +68,12 @@ function videoOf(message: TelegramMessage): (TelegramVideo | TelegramDocument) |
   return null;
 }
 
-/** "Movie.part2of3.mp4" → part 2 of 3: a piece of a video too big for one Telegram file. */
-const PART_RE = /\.part(\d{1,2})of(\d{1,2})\.[^.]+$/i;
+/**
+ * "Movie.part2of3.mp4" → part 2 of 3: a piece of a video too big for one
+ * Telegram file. Telegram sometimes rewrites dots and dashes in file names
+ * to underscores ("Movie_2026_part2of3.mp4"), so any separator is accepted.
+ */
+const PART_RE = /[._\s-]part(\d{1,2})of(\d{1,2})\.[^.]+$/i;
 
 function partOf(file: { file_name?: string } | undefined): { index: number; count: number } | null {
   const match = PART_RE.exec(file?.file_name ?? "");
@@ -92,8 +96,10 @@ async function ingestPart(
 ): Promise<string | null> {
   const parent = message.reply_to_message;
   const video = parent && videoOf(parent);
+  // Part 1 is the post this replies to. Its name normally says "part1ofN";
+  // if Telegram mangled it beyond recognition, this part's own name is enough.
   const parentPart = partOf(video ?? undefined);
-  if (!parent || !video || parentPart?.index !== 1 || parentPart.count !== part.count) {
+  if (!parent || !video || (parentPart && (parentPart.index !== 1 || parentPart.count !== part.count))) {
     return `part ${part.index} of ${part.count} must be a reply to part 1 of the same video`;
   }
 
@@ -104,11 +110,11 @@ async function ingestPart(
     messageId: message.message_id,
     size: file.file_size ?? 0,
   };
-  let title = await attachPart(video.file_unique_id, entry);
+  let title = await attachPart(video.file_unique_id, entry, part.count);
   if (!title) {
     const reason = await ingestVideo(parent, video, ctx);
     if (reason) return `part ${part.index}'s video post can't be added: ${reason}`;
-    title = await attachPart(video.file_unique_id, entry);
+    title = await attachPart(video.file_unique_id, entry, part.count);
   }
   if (!title) return `part ${part.index}'s video isn't in the library (check part 1's caption)`;
   ctx.report.parts.push({ id: video.file_unique_id, title, part: `${part.index}/${part.count}` });
@@ -209,8 +215,9 @@ async function ingestVideo(
     episode: parsed.episode,
     episodeTitle: parsed.episodeTitle,
     telegram: { chatId: message.chat.id, messageId: message.message_id },
-    // Part 1 of a split video: hidden until parts 2… arrive (as replies).
-    partCount: partOf(video)?.count ?? 1,
+    // Part 1 of a split video: hidden until parts 2… arrive (as replies). Only
+    // written when the name says so: parts that arrived first set it themselves.
+    ...(partOf(video) && { partCount: partOf(video)!.count }),
     ...(tmdb && { tmdb }),
   };
 

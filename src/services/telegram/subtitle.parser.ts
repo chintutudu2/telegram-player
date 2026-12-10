@@ -31,7 +31,8 @@ const LANGUAGES: Record<string, string> = {
   zh: "Chinese",
 };
 
-const ISO_639_2: Record<string, string> = {
+/** ISO 639-2 (three-letter, as in video files) → ISO 639-1. */
+export const ISO_639_2: Record<string, string> = {
   eng: "en",
   hin: "hi",
   ben: "bn",
@@ -84,9 +85,9 @@ export function parseSubtitleLanguage(caption: string | undefined, fileName: str
     const known = lookupLanguage(line.split(/[\s(]/)[0]);
     return { label: known && line.length <= 3 ? known.label : line, lang: known?.lang ?? null };
   }
-  // "Movie.eng.vtt" or "Movie.eng-2.vtt" (prepare-videos.sh numbers duplicates).
+  // "Movie.eng.vtt", "Movie.eng-2.vtt", "Movie.eng-sdh.vtt" (prepare-videos.sh names).
   const stem = fileName?.replace(SUBTITLE_FILE_RE, "");
-  const hint = stem?.includes(".") ? stem.split(".").pop()!.replace(/-\d+$/, "") : null;
+  const hint = stem?.includes(".") ? stem.split(".").pop()!.replace(/(-(sdh|\d+))+$/i, "") : null;
   if (hint) {
     const known = lookupLanguage(hint);
     if (known) return known;

@@ -34,13 +34,15 @@ const partsOf = (value: unknown): VideoPartDocument[] => (Array.isArray(value) ?
  * Adds part 2… of a split video to its entry, replacing an earlier file for
  * the same part. Returns the video's title, or null if it isn't in the library.
  */
-export async function attachPart(videoId: string, part: VideoPartDocument): Promise<string | null> {
+export async function attachPart(videoId: string, part: VideoPartDocument, partCount: number): Promise<string | null> {
   const ref = media().doc(videoId);
   return getAdminDb().runTransaction(async (tx) => {
     const doc = await tx.get(ref);
     if (!doc.exists) return null;
     const others = partsOf(doc.get("parts")).filter((p) => p.index !== part.index);
-    tx.update(ref, { parts: [...others, part], updatedAt: Timestamp.now() });
+    // The part knows the total, even when part 1's file name didn't say it.
+    const count = Math.max(Number(doc.get("partCount")) || 1, partCount);
+    tx.update(ref, { parts: [...others, part], partCount: count, updatedAt: Timestamp.now() });
     return String(doc.get("title") ?? videoId);
   });
 }

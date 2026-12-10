@@ -26,6 +26,8 @@
 //   --subs <folder>         separate subtitle files (.srt/.vtt, sub-folders too).
 //                           Leave out when there are none.
 //   --sub-lang English      subtitle name when a file doesn't say its language (default English)
+//   --sub-langs en          subtitle languages to upload: codes or names, comma-separated
+//                           (e.g. en,hi), or "all". Default: English only.
 //   --dry-run               show the caption and subtitles; post nothing
 //   --no-sync               don't update/check the catalog at the end
 //   --app-url <url>         app to sync and check (default https://$DEPLOY_DOMAIN)
@@ -50,6 +52,7 @@ import { normalizeCategory } from "../src/config/categories.ts";
 import { formatDurationSeconds, parseCaption } from "../src/services/telegram/caption.parser.ts";
 import {
   appRequest,
+  checkParts,
   cleanUp,
   confirm,
   confirmInApp,
@@ -151,7 +154,7 @@ const names = (inputIsFile ? [fileName, folderName] : [folderName, fileName]).fi
 const fromTmdb = await resolveTitleAndCategory(options, names, lookupMovie, "movie");
 requireTitleAndCategory(options, { title: "Vacation (2015)", category: "Comedy, Adventure" });
 
-const readyDir = isReady ? input : prepare(movieFile);
+const readyDir = isReady ? input : prepare(movieFile, options);
 const videos = readdirSync(readyDir).filter((name) => !name.startsWith(".") && /\.mp4$/i.test(name) && !isPartFile(name));
 if (videos.length === 0) fail(`No .mp4 in ${readyDir}.`);
 const videoName = isReady
@@ -187,7 +190,7 @@ const item = {
   duration,
   width,
   height,
-  subtitles: pickSubtitles(separate, extractedSubtitles(readyDir, videoName), options.subLang),
+  subtitles: pickSubtitles(separate, extractedSubtitles(readyDir, videoName), options.subLang, options.subLangs),
 };
 
 const stateFile = stateFileIn(readyDir);
@@ -228,8 +231,11 @@ if (options.sync) {
     const movie = await movieInApp(options, name, year);
     if (!movie) return [`${options.title}: not in the app`];
     const details = await appRequest(options.appUrl, `/api/media/movie/${movie.sourceId}`);
-    return (details?.subtitles?.length ?? 0) < item.subtitles.length ? [`${options.title}: subtitles missing`] : [];
-  }, `${options.title} is in the app${item.subtitles.length ? ", with its subtitles" : ""}`);
+    return [
+      ...((details?.subtitles?.length ?? 0) < item.subtitles.length ? [`${options.title}: subtitles missing`] : []),
+      ...(await checkParts(options.appUrl, item, details?.streamUrl, options.title)),
+    ];
+  }, `${options.title} is in the app${item.parts ? `, all ${item.parts.length} parts playing as one` : ""}${item.subtitles.length ? ", with its subtitles" : ""}`);
 }
 cleanUp(readyDir, input, options, complete);
 process.exit(0);
