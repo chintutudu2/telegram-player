@@ -3,12 +3,17 @@
 import { ArrowLeft } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type MouseEvent, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useTitleProgress } from "@/hooks/useWatchProgress";
+import { newerProgress, pickStart, startPosition } from "@/services/progress/progress.logic";
+import { progressStore } from "@/services/progress/progress.store";
 import type { MediaDetails, MediaEpisode } from "@/types/media";
+import type { WatchProgress } from "@/types/progress";
 import { cn } from "@/utils/cn";
 import { enterFullscreen, exitFullscreen } from "@/utils/fullscreen";
-import { EpisodeDrawer, seasonOf } from "./EpisodeDrawer";
+import { EpisodeDrawer, episodeLabel } from "./EpisodeDrawer";
 import { MediaPlayer } from "./MediaPlayer";
 import { type OpenMenu, PLAYER_UI, PlayerControls } from "./PlayerControls";
+import { ProgressRecorder } from "./ProgressRecorder";
 import { SubtitleOverlay } from "./SubtitleOverlay";
 import { useVideo } from "./useVideo";
 
@@ -66,17 +71,16 @@ function useIdle(delay: number) {
   return { idle, wake, hide };
 }
 
-const episodeLabel = (e: MediaEpisode) =>
-  [`S${seasonOf(e)}`, e.episode && `E${e.episode}`].filter(Boolean).join(":");
-
 /** Keys typed into these mean something else. */
 const isTypingTarget = (target: EventTarget | null) =>
   target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
 
 interface WatchPlayerProps {
   media: MediaDetails;
-  /** From `?episode=`; falls back to the first episode. */
+  /** From `?episode=`; falls back to where the viewer left off, then the first episode. */
   initialEpisodeId?: string;
+  /** The viewer's saved progress in this title, read by the server render. */
+  savedProgress: WatchProgress | null;
   /** Where "back" goes when there's no in-app history (e.g. a shared link). */
   backHref: string;
 }
@@ -88,14 +92,34 @@ interface WatchPlayerProps {
  *
  * Episodes switch on the client and the URL is updated in place, so there is
  * no server round trip and Back still leaves the player.
+ *
+ * It opens where the viewer left off (episode and spot) and saves progress
+ * as it plays (ProgressRecorder), for Continue Watching.
  */
-export function WatchPlayer({ media, initialEpisodeId, backHref }: WatchPlayerProps) {
+export function WatchPlayer(props: WatchPlayerProps) {
+  // Every Play (a push navigation) gets a fresh player, which opens at the
+  // latest saved spot, even one saved on another device since. A kept-alive
+  // page would carry on from its own, possibly stale, spot. Browser
+  // back/forward still restores the kept-alive player as it was.
+  const { bfcacheId } = useRouter();
+  return <Player key={bfcacheId} {...props} />;
+}
+
+function Player({ media, initialEpisodeId, savedProgress, backHref }: WatchPlayerProps) {
   const router = useRouter();
   const rootRef = useRef<HTMLDivElement>(null);
   const episodes = media.episodeList ?? [];
-  const [currentId, setCurrentId] = useState(
-    () => (episodes.find((e) => e.id === initialEpisodeId) ?? episodes[0])?.id,
-  );
+
+  // This tab's copy can be newer than the server's (a save still in flight).
+  const progress = newerProgress(useTitleProgress(media.id), savedProgress);
+  useEffect(() => progressStore.seed(media, savedProgress), [media, savedProgress]);
+
+  // What's playing, and the spot it started from.
+  const [playing, setPlaying] = useState(() => {
+    const start = pickStart(media, progress, initialEpisodeId);
+    return { id: start.episodeId, startAt: start.position };
+  });
+  const currentId = playing.id;
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [menu, setMenu] = useState<OpenMenu>(null);
   const { idle, wake, hide } = useIdle(IDLE_MS);
@@ -112,8 +136,10 @@ export function WatchPlayer({ media, initialEpisodeId, backHref }: WatchPlayerPr
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
 
   const selectEpisode = (episode: MediaEpisode) => {
-    setCurrentId(episode.id);
     setDrawerOpen(false);
+    if (episode.id === currentId) return;
+    // Picks up where this episode was left, if it was started and not finished.
+    setPlaying({ id: episode.id, startAt: startPosition(progress?.episodes?.[episode.id]) });
     const url = new URL(window.location.href);
     url.searchParams.set("episode", episode.id);
     window.history.replaceState(null, "", url);
@@ -235,7 +261,8 @@ export function WatchPlayer({ media, initialEpisodeId, backHref }: WatchPlayerPr
       onClick={onClick}
       className={cn("relative size-full select-none", !showChrome && "cursor-none")}
     >
-      <MediaPlayer key={`player:${current?.id ?? media.id}`} media={playable} />
+      <MediaPlayer key={`player:${current?.id ?? media.id}`} media={playable} startAt={playing.startAt} />
+      <ProgressRecorder key={`progress:${current?.id ?? media.id}`} rootRef={rootRef} media={media} episodeId={current?.id ?? null} />
 
       {video.state.present && (
         <SubtitleOverlay
@@ -299,6 +326,7 @@ export function WatchPlayer({ media, initialEpisodeId, backHref }: WatchPlayerPr
             onClose={closeDrawer}
             episodes={episodes}
             currentId={current.id}
+            progress={progress?.episodes}
             onSelect={selectEpisode}
           />
         </div>

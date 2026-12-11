@@ -2,6 +2,7 @@ import { PageHeader } from "@/components/ui/feedback";
 import { EmptyLibrary } from "@/features/catalog/EmptyLibrary";
 import { GenreFilterSection } from "@/features/catalog/GenreFilterSection";
 import { HeroCarousel } from "@/features/catalog/HeroCarousel";
+import { ContinueWatchingRow } from "@/features/continue-watching/ContinueWatchingRow";
 import { getFeatured, getMediaList } from "@/services/media/catalog.service";
 import { uniqueBy } from "@/utils/collections";
 
@@ -29,6 +30,7 @@ export async function MoviesView() {
     <>
       <PageHeader title="Movies" hidden />
       <HeroCarousel items={featured} label="Featured movies" />
+      <ContinueWatchingRow scope="movie" />
       <GenreFilterSection title="Browse by Genre" items={library} />
     </>
   );

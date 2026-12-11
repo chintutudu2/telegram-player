@@ -1,6 +1,9 @@
 import { LoaderCircle } from "lucide-react";
+import { io } from "next/cache";
 import { notFound } from "next/navigation";
+import { getSession } from "@/services/auth/session.server";
 import { getMediaDetails } from "@/services/media/catalog.service";
+import { getTitleProgress } from "@/services/progress/progress.repository";
 import { parseMediaId } from "@/types/media";
 import { WatchPlayer } from "./WatchPlayer";
 
@@ -17,15 +20,25 @@ interface WatchViewProps {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }
 
+/** Where the signed-in viewer left off in this title (null if nowhere). */
+async function loadSavedProgress(mediaId: string) {
+  // Verifying the session compares its expiry with the clock; `io()` keeps
+  // that out of the prerendered shell (as in UserMenu).
+  await io();
+  const session = await getSession();
+  return session ? getTitleProgress(session.uid, mediaId) : null;
+}
+
 export async function WatchView({ params, searchParams }: WatchViewProps) {
   const { id } = await params;
   const { episode } = await searchParams;
-  const details = await loadWatchDetails(id);
+  const [details, savedProgress] = await Promise.all([loadWatchDetails(id), loadSavedProgress(id)]);
 
   return (
     <WatchPlayer
       media={details}
       initialEpisodeId={typeof episode === "string" ? episode : undefined}
+      savedProgress={savedProgress}
       backHref={details.type === "movie" ? "/movies" : "/series"}
     />
   );

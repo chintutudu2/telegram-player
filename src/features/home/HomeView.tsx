@@ -2,6 +2,7 @@ import { PageHeader } from "@/components/ui/feedback";
 import { EmptyLibrary } from "@/features/catalog/EmptyLibrary";
 import { GenreFilterSection } from "@/features/catalog/GenreFilterSection";
 import { HeroCarousel } from "@/features/catalog/HeroCarousel";
+import { ContinueWatchingRow } from "@/features/continue-watching/ContinueWatchingRow";
 import { getFeatured, getMediaList } from "@/services/media/catalog.service";
 
 export async function HomeView() {
@@ -20,6 +21,7 @@ export async function HomeView() {
     <>
       <PageHeader title="Home" hidden />
       <HeroCarousel items={featured} label="Featured this week" />
+      <ContinueWatchingRow />
       <GenreFilterSection title="Select Categories" items={trending} />
     </>
   );

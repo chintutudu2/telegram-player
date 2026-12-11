@@ -1,7 +1,7 @@
 "use client";
 
 import { LoaderCircle, RotateCcw, VideoOff } from "lucide-react";
-import { type ReactNode, useCallback, useState } from "react";
+import { type ReactNode, useCallback, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import type { MediaDetails } from "@/types/media";
 import { cn } from "@/utils/cn";
@@ -13,6 +13,8 @@ interface MediaPlayerProps {
   media: MediaDetails;
   /** Details still loading (stream URL may not be known yet). */
   isLoading?: boolean;
+  /** Seconds to start from (a saved spot). Read when the video first loads. */
+  startAt?: number;
   className?: string;
 }
 
@@ -22,6 +24,16 @@ type Status = "loading" | "ready" | "error";
 function pauseIfHidden(video: HTMLVideoElement) {
   if (document.pictureInPictureElement === video) return;
   if (typeof video.checkVisibility === "function" && !video.checkVisibility()) video.pause();
+}
+
+/** Jumps to `seconds` once the length is known (too early is ignored on iPhone). */
+function seekWhenReady(video: HTMLVideoElement, seconds: number) {
+  if (seconds <= 0) return;
+  const seek = () => {
+    if (Number.isFinite(video.duration) && seconds < video.duration) video.currentTime = seconds;
+  };
+  if (video.readyState >= HTMLMediaElement.HAVE_METADATA) seek();
+  else video.addEventListener("loadedmetadata", seek, { once: true });
 }
 
 const GENERIC_ERROR = "This video couldn’t be played. The file may be unavailable or in a format your browser doesn’t support.";
@@ -57,7 +69,7 @@ function PlayerMessage({ loading, text, children }: { loading?: boolean; text: s
  * buffering/error states and optional WebVTT subtitle tracks. Falls back to the official trailer when there is
  * no playable stream.
  */
-export function MediaPlayer({ media, isLoading, className }: MediaPlayerProps) {
+export function MediaPlayer({ media, isLoading, startAt = 0, className }: MediaPlayerProps) {
   const [status, setStatus] = useState<Status>("loading");
   const [error, setError] = useState(GENERIC_ERROR);
   const [attempt, setAttempt] = useState(0);
@@ -69,6 +81,12 @@ export function MediaPlayer({ media, isLoading, className }: MediaPlayerProps) {
   const subtitles = media.subtitles;
 
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
+
+  // Where a new <video> element starts: the saved spot at first, then (after
+  // Retry) wherever playback had got to. An element is positioned only once,
+  // so a kept-alive page shown again carries on from its own spot.
+  const resumeAt = useRef(startAt);
+  const positioned = useRef(new WeakSet<HTMLVideoElement>());
 
   const fail = useCallback(
     async (mediaError?: MediaError | null) => {
@@ -90,6 +108,11 @@ export function MediaPlayer({ media, isLoading, className }: MediaPlayerProps) {
       if (video.error) void fail(video.error);
       else if (video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) setStatus("ready");
 
+      if (!positioned.current.has(video)) {
+        positioned.current.add(video);
+        seekWhenReady(video, resumeAt.current);
+      }
+
       // Off until picked in the player's Subtitles menu. Script-added,
       // never <track> children: see subtitles.ts (iPhone/iPad "Error 4").
       attachSubtitles(video, subtitles);
@@ -98,8 +121,9 @@ export function MediaPlayer({ media, isLoading, className }: MediaPlayerProps) {
       // finish loading after the user already left (React Activity renders
       // it hidden), and an `autoPlay` video would start playing unseen. This
       // ref only attaches while the page is visible. The player page is only
-      // ever shown by pressing Play, so showing it again (a kept-alive page)
-      // resumes from where the viewer left off.
+      // ever shown by pressing Play (a fresh player at the saved spot, see
+      // WatchPlayer) or by browser back/forward (the kept-alive one, which
+      // carries on from where it was).
       video.play().catch(() => {}); // blocked by autoplay policy: user presses play
 
       // Navigating away keeps this page mounted but hidden (React Activity),
@@ -149,6 +173,9 @@ export function MediaPlayer({ media, isLoading, className }: MediaPlayerProps) {
             playsInline
             preload="metadata"
             onPlay={(e) => pauseIfHidden(e.currentTarget)}
+            onTimeUpdate={(e) => {
+              if (e.currentTarget.currentTime > 0) resumeAt.current = e.currentTarget.currentTime;
+            }}
             onWaiting={() => setStatus("loading")}
             onCanPlay={() => setStatus("ready")}
             onPlaying={() => setStatus("ready")}

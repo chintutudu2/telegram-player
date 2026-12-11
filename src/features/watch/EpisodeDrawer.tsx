@@ -3,19 +3,28 @@
 import { ChevronDown, Play, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
+import { ProgressBar } from "@/components/ui/ProgressBar";
 import { MediaImage } from "@/components/ui/MediaImage";
 import { useDismiss } from "@/hooks/useDismiss";
+import { isFinished } from "@/services/progress/progress.logic";
 import type { MediaEpisode } from "@/types/media";
+import type { PlayPosition } from "@/types/progress";
 import { cn } from "@/utils/cn";
 import { formatRuntime } from "@/utils/format";
 
 export const seasonOf = (episode: MediaEpisode) => episode.season ?? 1;
+
+/** "S1:E3". */
+export const episodeLabel = (episode: MediaEpisode) =>
+  [`S${seasonOf(episode)}`, episode.episode && `E${episode.episode}`].filter(Boolean).join(":");
 
 interface EpisodeDrawerProps {
   open: boolean;
   onClose: () => void;
   episodes: MediaEpisode[];
   currentId: string;
+  /** Saved spots by episode id, for the progress bars. */
+  progress?: Record<string, PlayPosition>;
   onSelect: (episode: MediaEpisode) => void;
 }
 
@@ -23,7 +32,7 @@ interface EpisodeDrawerProps {
  * Slide-in episode picker: a season dropdown and that season's episodes.
  * Opens on the season that's playing; re-key it per episode to reset that.
  */
-export function EpisodeDrawer({ open, onClose, episodes, currentId, onSelect }: EpisodeDrawerProps) {
+export function EpisodeDrawer({ open, onClose, episodes, currentId, progress, onSelect }: EpisodeDrawerProps) {
   const panelRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLOListElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -99,6 +108,8 @@ export function EpisodeDrawer({ open, onClose, episodes, currentId, onSelect }: 
         <ol ref={listRef} className="no-scrollbar relative flex-1 space-y-1 overflow-y-auto px-3 pb-6">
           {seasonEpisodes.map((episode, i) => {
             const active = episode.id === currentId;
+            const saved = progress?.[episode.id];
+            const watched = saved && isFinished(saved);
             return (
               <li key={episode.id}>
                 <button
@@ -120,11 +131,12 @@ export function EpisodeDrawer({ open, onClose, episodes, currentId, onSelect }: 
                         <Play className="size-5 fill-white text-white" aria-hidden />
                       </span>
                     )}
+                    {saved && <ProgressBar value={watched ? 1 : saved.position / saved.duration} className="absolute inset-x-1.5 bottom-1.5" />}
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="line-clamp-2 text-sm font-medium text-fg">{episode.title}</span>
                     <span className="mt-0.5 block text-xs text-muted">
-                      {active ? "Now playing" : episode.runtime ? formatRuntime(episode.runtime) : null}
+                      {active ? "Now playing" : watched ? "Watched" : episode.runtime ? formatRuntime(episode.runtime) : null}
                     </span>
                   </span>
                 </button>

@@ -50,6 +50,7 @@ The app is a private, Netflix-style streaming site for a small group of about 5�
 | Title details | Info popup with backdrop, synopsis, rating, year, duration and genres. Its play icon opens the full-screen player. |
 | Watch page | `/watch/movie-<id>` and `/watch/tv-<series>?episode=<id>`, a full-screen player (entered from hero Play). Back arrow, fullscreen toggle and, for series, Next episode plus an Episodes drawer from the right with a season dropdown. Episodes switch without reloading the page. |
 | Player | Native HTML5 video with seeking and picture-in-picture. Pauses automatically when you navigate away. |
+| Continue Watching | Netflix-style row on Home, Movies and Series: titles you started, most recent first, with a progress bar and a remove (×) button. Play (from the row, hero or info popup) resumes where you stopped: same episode, same spot. A movie or episode counts as watched at 95%; a series then moves on to the next episode from the start. Progress is saved per account, so it follows you across devices. The Episodes drawer shows a bar per episode started and marks watched ones. |
 | Subtitles | Optional, per video, in any number of languages; turned on with the player's CC button ([§6.5](#65-subtitles)) |
 | Full-quality playback | Files play exactly as uploaded; nothing is transcoded or downscaled |
 | Sign-in | `/login`: sign in, request access (sign up), or reset a forgotten password by email |
@@ -285,6 +286,18 @@ flowchart LR
 | `email` | string | Lower-case |
 | `status` | `"pending"` \| `"approved"` \| `"rejected"` | |
 | `createdAt`, `decidedAt` | timestamp | |
+
+**`watchProgress/{uid}`**: where each viewer stopped, one document per account (Continue Watching).
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `titles.<mediaId>` | map | One entry per title started, keyed by the app's media id (`movie-…`, `tv-…`) |
+| `…episodeId` | string \| null | Series: the episode played last. Movies: null. |
+| `…position`, `…duration` | number | Seconds, in the movie or that episode |
+| `…updatedAt` | number | Epoch ms of the save; an older save arriving late is ignored |
+| `…episodes.<episodeId>` | `{ position, duration }` | Series: every episode started |
+
+The player saves every 30 s while playing, and right away on pause, at the end, on episode switch and when leaving. Each save is one Firestore transaction (1 read + 1 write) through `POST /api/progress`.
 
 **`system/telegram`**: the pull-sync offset (`getUpdates`).
 

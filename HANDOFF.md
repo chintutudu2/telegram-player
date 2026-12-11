@@ -23,6 +23,7 @@ A private Netflix-style web app for about 5–10 viewers:
 - **Playback (2026-11-22):** hero Play (and the play icon in the info popup) opens `/watch/[id]` as a full-screen player. The info popup has no Play or Open player buttons. Series switch episodes from a right-hand drawer with a season dropdown.
   - Leaving fullscreen (Esc) leaves the player, Netflix-style; so does Esc in a windowed player (unless it closes the drawer). The fullscreen button only appears when not fullscreen.
   - The video autoplays every time the player is shown (including a kept-alive page reopened via Play). Ref cleanups that pause or exit fullscreen go through `afterLeavingScreen` (`utils/dom.ts`) so React StrictMode's dev-only ref re-attach doesn't undo them.
+- **Continue Watching (2026-12-11):** a row on Home, Movies and Series, and Play resumes where the viewer stopped (episode and spot), synced per account across devices. Details below.
 - **Name:** the app is called **TPlayer** (`siteConfig.name`, also the browser tab title). The header shows the name without the logo mark; the sign-in screens keep the mark.
 - **Tab icon:** `src/app/icon.svg` (teal rounded square, white play triangle) plus `src/app/apple-icon.png` (180×180, rendered from the SVG). The Next.js `favicon.ico` was removed.
 - **Hidden "for now":**
@@ -135,6 +136,19 @@ Title (Year) | Movie|Series | Category[, Category] | Duration | SxxEyy | Episode
   - The `next/image` optimizer fetches local images without the viewer's cookie, so `/api/stream` thumbnails load **unoptimized**.
 - **Sign out:** in the profile menu (top right), plus `/pending` and `/admin`. There's no admin link in the UI; bookmark `/admin`.
 - **Profile menu:** `features/auth/UserMenu.tsx` reads the session inside `<Suspense>` and calls `await io()` first, because verifying the token compares its expiry with `Date.now()` (Cache Components flags that during prerendering otherwise).
+
+## Continue Watching and resume (`src/services/progress/`)
+
+- **Storage:** `watchProgress/{uid}` in Firestore, `titles.<mediaId>` → `{ episodeId, position, duration, updatedAt, episodes }` (guide §4.4). The existing catch-all deny rule already covers it; the server writes through the Admin SDK.
+- **API:** `src/app/api/progress/route.ts`. GET lists Continue Watching (resolved against the cached catalog), POST saves, DELETE `?id=` removes. Saves are validated (`parseSave`) and checked against the catalog. A transaction skips any save older than the stored one.
+- **Rules (`progress.logic.ts`, pure, shared by server and client):** watched at 95% (`FINISHED_RATIO`); spots under 5 s aren't saved. A finished episode resumes as the next one from 0. A finished movie or final episode leaves the row.
+- **Client:** `progress.store.ts` (useSyncExternalStore) applies saves at once; the newest copy wins against the server's. `ContinueWatchingRow` re-fetches each time a catalog page is shown.
+- **Player:**
+  - `WatchView` reads the title's progress on the server (`await io()` first, like UserMenu).
+  - `WatchPlayer` picks the start with `pickStart`; `?episode=` still wins, at that episode's own spot.
+  - `ProgressRecorder` (keyed per episode) saves every 30 s, on pause/end/episode switch/leaving/tab hidden, with `keepalive` fetches.
+  - `MediaPlayer`'s `startAt` seeks once per `<video>` element; Retry continues from where it failed.
+- **Kept-alive player:** `WatchPlayer` is keyed on `useRouter().bfcacheId`. Every Play (push) mounts a fresh player at the latest saved spot, even one saved on another device; browser back/forward still restores the kept page.
 
 ## Streaming design (`src/services/telegram/`)
 
@@ -270,5 +284,7 @@ Title (Year) | Movie|Series | Category[, Category] | Duration | SxxEyy | Episode
   - The 10-viewer load test on the server ran 6–10× realtime for every viewer, 16 MB/s in total.
   - The Dockerfile's deps stage installs `python3 make g++`, because `bufferutil` has no prebuilt binary for Alpine arm64.
 - **Unexplained reload loop:** an infinite-reload loop was once seen in the dev log (a burst of recompiles) and couldn't be reproduced. Watch for it.
+  - Seen again on 2026-12-11 on the first page load after a fresh `next dev`. The HMR socket answered every load with `reloadPage: "HMR hash mismatch"`: the HTML subscribed with an `hmrVersion` one behind the server's, and each reload's "Compiled in 1ms" bumped the server's version again. No files changed.
+  - Every route looped, including ones the new code doesn't touch. Restarting `next dev` fixed it; it didn't recur in later runs.
 - **Restore hidden UI** (favorites, categories, the other unlinked pages) when the owner asks.
 - **Commit the work** when the owner asks. There are no commits yet beyond the initial one.
